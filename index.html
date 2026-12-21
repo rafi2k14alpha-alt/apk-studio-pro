@@ -158,7 +158,7 @@ function makeZip(files){
   for(const f of files){const nb=enc.encode(f.name),db=f.data instanceof Uint8Array?f.data:enc.encode(f.data),crc=crc32(db),lh=new Uint8Array(30+nb.length),ldv=new DataView(lh.buffer);ldv.setUint32(0,0x04034b50,true);ldv.setUint16(4,20,true);ldv.setUint32(14,crc,true);ldv.setUint32(18,db.length,true);ldv.setUint32(22,db.length,true);ldv.setUint16(26,nb.length,true);lh.set(nb,30);locals.push(lh,db);const ch=new Uint8Array(46+nb.length),cdv=new DataView(ch.buffer);cdv.setUint32(0,0x02014b50,true);cdv.setUint16(4,20,true);cdv.setUint16(6,20,true);cdv.setUint32(16,crc,true);cdv.setUint32(20,db.length,true);cdv.setUint32(24,db.length,true);cdv.setUint16(28,nb.length,true);cdv.setUint32(42,offset,true);ch.set(nb,46);centrals.push(ch);offset+=lh.length+db.length;}
   const cdSz=centrals.reduce((s,b)=>s+b.length,0),eocd=new Uint8Array(22),edv=new DataView(eocd.buffer);edv.setUint32(0,0x06054b50,true);edv.setUint16(8,files.length,true);edv.setUint16(10,files.length,true);edv.setUint32(12,cdSz,true);edv.setUint32(16,offset,true);return new Blob([...locals,...centrals,eocd],{type:'application/zip'});
 }
-  function inflateRaw(src){
+function inflateRaw(src){
   let pos=0,bb=0,bc=0;const out=[],need=n=>{while(bc<n){bb|=(pos<src.length?src[pos++]:0)<<bc;bc+=8;}},bits=n=>{need(n);const v=bb&((1<<n)-1);bb>>>=n;bc-=n;return v;};
   const bh=(lens,n)=>{const c=new Int32Array(16),o=new Int32Array(16);for(let i=0;i<n;i++)if(lens[i])c[lens[i]]++;let s=0;for(let l=1;l<=15;l++){o[l]=s;s+=c[l];}const sy=new Int32Array(s);for(let i=0;i<n;i++)if(lens[i])sy[o[lens[i]]++]=i;return{counts:c,syms:sy};};
   const dec=h=>{let cd=0,fi=0,ix=0;for(let l=1;l<=15;l++){cd|=bits(1);const cn=h.counts[l];if(cd-cn<fi)return h.syms[ix+(cd-fi)];ix+=cn;fi=(fi+cn)<<1;cd<<=1;}throw new Error('Corrupt deflate');};
@@ -242,7 +242,7 @@ function renderAppList(){
     card.querySelector('.code').onclick=()=>{if(a.fileObj){switchNav('conv');loadApkIntoConverter(a.fileObj);}else if(a.nativePkg&&window.AndroidBridge?.openApkForInspect)window.AndroidBridge.openApkForInspect(a.nativePkg);};
     listEl.appendChild(card);
   }
-}
+} 
   const singleApk=document.getElementById('single-apk-input');
 document.getElementById('btn-pick-apk').onclick=()=>singleApk.click();
 singleApk.onchange=e=>{if(e.target.files[0])loadApkIntoConverter(e.target.files[0]);};
