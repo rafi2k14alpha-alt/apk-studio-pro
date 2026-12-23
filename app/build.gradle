@@ -2,6 +2,6 @@ plugins { id 'com.android.application' }
 android {
  namespace 'com.codeforge.apktocode'
  compileSdk 35
- defaultConfig { applicationId 'com.codeforge.apktocode'; minSdk 29; targetSdk 35; versionCode 1; versionName '1.2.6.8. 7.9' }
+ defaultConfig { applicationId 'com.codeforge.apktocode'; minSdk 29; targetSdk 35; versionCode 1; versionName '1.2.6.8. 3' }
  compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
 }
