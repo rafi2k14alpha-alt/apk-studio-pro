@@ -1,213 +1,168 @@
-package com.codeforge.apktocode;
+package com.a18.launcher;
 
 import android.app.Activity;
-import android.app.DownloadManager;
-import android.content.BroadcastReceiver;
-import android.content.ContentValues;
-import android.content.Context;
+import android.app.role.RoleManager;
 import android.content.Intent;
-import android.content.IntentFilter;
-import android.database.Cursor;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.drawable.Drawable;
 import android.net.Uri;
-import android.os.Build;
 import android.os.Bundle;
-import android.os.Environment;
-import android.provider.MediaStore;
 import android.provider.Settings;
 import android.util.Base64;
 import android.webkit.JavascriptInterface;
-import android.webkit.URLUtil;
-import android.webkit.ValueCallback;
-import android.webkit.WebChromeClient;
-import android.webkit.WebResourceRequest;
-import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
-import android.widget.Toast;
-import java.io.OutputStream;
+import java.io.ByteArrayOutputStream;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 public class MainActivity extends Activity {
-    private WebView webView;
-    private ValueCallback<Uri[]> fileUploadCallback;
-    private static final int FILE_REQ = 1001;
-    private long lastDownloadId = -1L;
-    private String lastDownloadName = "";
+    private WebView web;
+    private boolean loaded = false;
+    private final HashMap<String, String[]> appIds = new HashMap<>();
 
-    private final BroadcastReceiver downloadReceiver = new BroadcastReceiver() {
-        @Override
-        public void onReceive(Context context, Intent intent) {
-            long id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L);
-            if (id != lastDownloadId) return;
-            DownloadManager dm = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
-            DownloadManager.Query q = new DownloadManager.Query().setFilterById(id);
-            try (Cursor c = dm.query(q)) {
-                if (c != null && c.moveToFirst()) {
-                    int status = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
-                    if (status == DownloadManager.STATUS_SUCCESSFUL) {
-                        Toast.makeText(MainActivity.this, "Download Success: " + lastDownloadName, Toast.LENGTH_LONG).show();
-                        if (webView != null) {
-                            webView.evaluateJavascript("if(window.onApkDownloaded)onApkDownloaded('" + lastDownloadName + "');", null);
-                        }
-                        if (lastDownloadName.toLowerCase().endsWith(".apk")) {
-                            Uri uri = dm.getUriForDownloadedFile(id);
-                            if (uri != null) installApkUri(uri);
-                        }
-                    } else {
-                        Toast.makeText(MainActivity.this, "Download failed!", Toast.LENGTH_SHORT).show();
-                    }
-                }
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
+        web = new WebView(this);
+        web.getSettings().setJavaScriptEnabled(true);
+        web.getSettings().setDomStorageEnabled(true);
+        web.getSettings().setAllowFileAccess(true);
+        web.getSettings().setAllowContentAccess(false);
+        web.getSettings().setAllowFileAccessFromFileURLs(false);
+        web.getSettings().setAllowUniversalAccessFromFileURLs(false);
+        web.setWebViewClient(new WebViewClient() {
+            @Override public boolean shouldOverrideUrlLoading(WebView view, android.webkit.WebResourceRequest request) {
+                return !"file".equals(request.getUrl().getScheme());
+            }
+            @Override public void onPageFinished(WebView view, String url) {
+                loaded = true;
+                sync();
+            }
+        });
+        // Only packaged, local trusted HTML is loaded; external pages are never loaded in this WebView.
+        web.addJavascriptInterface(new Bridge(), "AndroidLauncher");
+        setContentView(web);
+        web.loadUrl("file:///android_asset/index.html");
+    }
+
+    private void js(String code) {
+        if (loaded && web != null) runOnUiThread(() -> web.evaluateJavascript(code, null));
+    }
+
+    private void sync() {
+        if (!loaded) return;
+        js("if(window.A18)window.A18.onResume()");
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        sync();
+    }
+
+    private void sendPermissions() {
+        RoleManager roles = getSystemService(RoleManager.class);
+        boolean home = roles != null && roles.isRoleAvailable(RoleManager.ROLE_HOME) && roles.isRoleHeld(RoleManager.ROLE_HOME);
+        boolean overlay = Settings.canDrawOverlays(this);
+        JSONObject json = new JSONObject();
+        try {json.put("home", home); json.put("overlay", overlay);} catch (Exception e) {return;}
+        js("if(window.A18)window.A18.permissions(" + json.toString() + ")");
+    }
+
+    private String iconBase64(Drawable icon) {
+        int size = 72;
+        try {
+            Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(bmp);
+            icon.setBounds(0, 0, size, size);
+            icon.draw(c);
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            bmp.compress(Bitmap.CompressFormat.PNG, 100, bytes);
+            bmp.recycle();
+            return "data:image/png;base64," + Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP);
+        } catch (Exception ex) { return ""; }
+    }
+
+    private void sendApps() {
+        PackageManager pm = getPackageManager();
+        Intent finder = new Intent(Intent.ACTION_MAIN);
+        finder.addCategory(Intent.CATEGORY_LAUNCHER);
+        List<ResolveInfo> found = new ArrayList<>(pm.queryIntentActivities(finder, 0));
+        Collections.sort(found, Comparator.comparing(x -> x.loadLabel(pm).toString().toLowerCase(Locale.ROOT)));
+        JSONArray arr = new JSONArray();
+        appIds.clear();
+        int n = 0;
+        for (ResolveInfo item : found) {
+            if (item.activityInfo == null) continue;
+            try {
+                String id = "a" + n++;
+                appIds.put(id, new String[]{item.activityInfo.packageName, item.activityInfo.name});
+                JSONObject one = new JSONObject();
+                one.put("id", id);
+                one.put("label", item.loadLabel(pm).toString());
+                one.put("icon", iconBase64(item.loadIcon(pm)));
+                arr.put(one);
             } catch (Exception ignored) {}
         }
-    };
-
-    @Override
-    protected void onCreate(Bundle savedInstanceState) {
-        super.onCreate(savedInstanceState);
-        webView = new WebView(this);
-        WebSettings ws = webView.getSettings();
-        ws.setJavaScriptEnabled(true);
-        ws.setDomStorageEnabled(true);
-        ws.setAllowFileAccess(true);
-        ws.setDatabaseEnabled(true);
-
-        IntentFilter dlFilter = new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(downloadReceiver, dlFilter, Context.RECEIVER_EXPORTED);
-        } else {
-            registerReceiver(downloadReceiver, dlFilter);
+        // Deliver chunks, avoiding one giant WebView evaluateJavascript call on phones with many apps.
+        js("window.A18 && window.A18.appsStart()");
+        for (int start = 0; start < arr.length(); start += 8) {
+            JSONArray batch = new JSONArray();
+            for (int k = start; k < Math.min(start + 8, arr.length()); k++) {
+                try { batch.put(arr.getJSONObject(k)); } catch (Exception ignored) {}
+            }
+            js("window.A18 && window.A18.appsBatch(" + batch.toString() + ")");
         }
-
-        webView.setWebChromeClient(new WebChromeClient() {
-            @Override
-            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
-                if (fileUploadCallback != null) fileUploadCallback.onReceiveValue(null);
-                fileUploadCallback = callback;
-                Intent i = new Intent(Intent.ACTION_GET_CONTENT);
-                i.addCategory(Intent.CATEGORY_OPENABLE);
-                i.setType("*/*");
-                startActivityForResult(Intent.createChooser(i, "Select File"), FILE_REQ);
-                return true;
-            }
-        });
-
-        webView.setDownloadListener((url, userAgent, contentDisposition, mimeType, contentLength) -> {
-            if (url.startsWith("http://") || url.startsWith("https://")) {
-                String name = URLUtil.guessFileName(url, contentDisposition, mimeType);
-                startNativeDownload(url, name, mimeType);
-            } else if (url.startsWith("data:")) {
-                int comma = url.indexOf(",");
-                if (comma > 0) saveBase64File(url.substring(comma + 1), "download.bin", mimeType);
-            }
-        });
-
-        webView.setWebViewClient(new WebViewClient() {
-            @Override
-            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                String url = request.getUrl().toString();
-                if (url.endsWith(".apk") || url.contains("/releases/download/")) {
-                    String name = URLUtil.guessFileName(url, null, "application/vnd.android.package-archive");
-                    if (!name.endsWith(".apk")) name = "app-release.apk";
-                    startNativeDownload(url, name, "application/vnd.android.package-archive");
-                    return true;
-                }
-                if (url.startsWith("http://") || url.startsWith("https://") || url.startsWith("file://")) return false;
-                try {
-                    Intent i = url.startsWith("intent:")
-                        ? Intent.parseUri(url, Intent.URI_INTENT_SCHEME)
-                        : new Intent(Intent.ACTION_VIEW, Uri.parse(url));
-                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    startActivity(i);
-                    return true;
-                } catch (Exception e) { return true; }
-            }
-        });
-
-        webView.addJavascriptInterface(this, "AndroidLauncher");
-        setContentView(webView);
-        webView.loadUrl("file:///android_asset/index.html");
+        js("window.A18 && window.A18.appsEnd()");
     }
 
-    private void startNativeDownload(String url, String fileName, String mimeType) {
-        try {
-            DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
-            req.setTitle(fileName);
-            req.setDescription("Downloading...");
-            req.setMimeType(mimeType);
-            req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-            req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName);
-            DownloadManager dm = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
-            lastDownloadName = fileName;
-            lastDownloadId = dm.enqueue(req);
-            Toast.makeText(this, "Downloading " + fileName + "...", Toast.LENGTH_SHORT).show();
-        } catch (Exception e) {
-            Toast.makeText(this, "Download error: " + e.getMessage(), Toast.LENGTH_SHORT).show();
-        }
+    private void selectHome() {
+        RoleManager role = getSystemService(RoleManager.class);
+        if (role != null && role.isRoleAvailable(RoleManager.ROLE_HOME) && !role.isRoleHeld(RoleManager.ROLE_HOME)) {
+            startActivityForResult(role.createRequestRoleIntent(RoleManager.ROLE_HOME), 42);
+        } else if (role == null || !role.isRoleAvailable(RoleManager.ROLE_HOME)) {
+            startActivity(new Intent(Settings.ACTION_HOME_SETTINGS));
+        } else sendPermissions();
     }
 
-    private void installApkUri(Uri apkUri) {
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !getPackageManager().canRequestPackageInstalls()) {
-                Toast.makeText(this, "Please allow Install Unknown Apps first", Toast.LENGTH_LONG).show();
-                startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())));
-                return;
-            }
-            Intent install = new Intent(Intent.ACTION_VIEW);
-            install.setDataAndType(apkUri, "application/vnd.android.package-archive");
-            install.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            startActivity(install);
-        } catch (Exception e) {
-            Toast.makeText(this, "Install prompt error: " + e.getMessage(), Toast.LENGTH_SHORT).show();
-        }
+    private void chooseOverlay() {
+        if (Settings.canDrawOverlays(this)) { sendPermissions(); return; }
+        Intent i = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName()));
+        try { startActivity(i); } catch (Exception e) { startActivity(new Intent(Settings.ACTION_SETTINGS)); }
     }
 
-    @JavascriptInterface
-    public void downloadApk(String url, String fileName) {
-        runOnUiThread(() -> startNativeDownload(url, fileName, "application/vnd.android.package-archive"));
+    private void launchApp(String id, boolean adjacent) {
+        String[] component = appIds.get(id);
+        if (component == null) return;
+        Intent i = new Intent(Intent.ACTION_MAIN);
+        i.addCategory(Intent.CATEGORY_LAUNCHER);
+        i.setClassName(component[0], component[1]);
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        if (adjacent) i.addFlags(Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT);
+        try { startActivity(i); }
+        catch (Exception ex) {android.widget.Toast.makeText(this, "Can't launch app", android.widget.Toast.LENGTH_SHORT).show();}
     }
 
-    @JavascriptInterface
-    public void saveBase64File(String base64Data, String fileName, String mimeType) {
-        runOnUiThread(() -> {
-            try {
-                byte[] data = Base64.decode(base64Data, Base64.DEFAULT);
-                ContentValues values = new ContentValues();
-                values.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
-                values.put(MediaStore.Downloads.MIME_TYPE, mimeType);
-                values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
-                Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
-                if (uri != null) {
-                    try (OutputStream os = getContentResolver().openOutputStream(uri)) {
-                        os.write(data);
-                    }
-                    Toast.makeText(this, "Download Success: Downloads/" + fileName, Toast.LENGTH_LONG).show();
-                    if (fileName.toLowerCase().endsWith(".apk")) installApkUri(uri);
-                }
-            } catch (Exception e) {
-                Toast.makeText(this, "Save failed: " + e.getMessage(), Toast.LENGTH_SHORT).show();
-            }
-        });
+    private final class Bridge {
+        @JavascriptInterface public void getApps() { runOnUiThread(() -> sendApps()); }
+        @JavascriptInterface public void checkPermissions() {runOnUiThread(() -> sendPermissions());}
+        @JavascriptInterface public void chooseHome() {runOnUiThread(() -> selectHome());}
+        @JavascriptInterface public void requestOverlay() {runOnUiThread(() -> chooseOverlay());}
+        @JavascriptInterface public void launch(String id, boolean adjacent) {runOnUiThread(() -> launchApp(id, adjacent));}
+        @JavascriptInterface public void startSidebar() {runOnUiThread(() -> {
+            if (!Settings.canDrawOverlays(MainActivity.this)) {chooseOverlay(); return;}
+            try {startForegroundService(new Intent(MainActivity.this, EdgeService.class));}
+            catch (Exception ex) {android.widget.Toast.makeText(MainActivity.this,"Unable to start sidebar",android.widget.Toast.LENGTH_SHORT).show();}
+        });}
+        @JavascriptInterface public void stopSidebar() {runOnUiThread(() -> stopService(new Intent(MainActivity.this, EdgeService.class)));}
     }
-
-    @Override
-    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == FILE_REQ && fileUploadCallback != null) {
-            Uri[] res = (resultCode == RESULT_OK && data != null && data.getData() != null)
-                ? new Uri[]{data.getData()} : null;
-            fileUploadCallback.onReceiveValue(res);
-            fileUploadCallback = null;
-        }
-    }
-
-    @Override
-    protected void onDestroy() {
-        super.onDestroy();
-        try { unregisterReceiver(downloadReceiver); } catch (Exception ignored) {}
-    }
-
-    @Override
-    public void onBackPressed() {
-        if (webView != null && webView.canGoBack()) webView.goBack();
-        else super.onBackPressed();
-    }
+    @Override protected void onDestroy() {if(web != null){web.removeJavascriptInterface("AndroidLauncher");web.destroy();}super.onDestroy();}
 }
